@@ -39,9 +39,12 @@ func (g *GeminiAIBackend) GetCompletionWithImage(prompt string, imagebytes []byt
 	return result, nil
 }
 
-func NewGeminiAIBackend() AIBackend {
+func NewGeminiAIBackend(modelName string) AIBackend {
+	if modelName == "" {
+		modelName = "gemma-3n-e2b-it"
+	}
 	return &GeminiAIBackend{
-		model: "gemma-3n-e2b-it",
+		model: modelName,
 		//"gemini-2.5-flash",
 		generateContentFunc: func(ctx context.Context, modelName string, parts []*genai.Content) (string, error) {
 			client, err := genai.NewClient(ctx, nil)

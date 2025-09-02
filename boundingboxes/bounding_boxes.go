@@ -2,7 +2,7 @@ package boundingboxes
 
 import (
 	"fmt"
-	"image"
+	"go-mcts/util"
 	"image/color"
 	"image/jpeg"
 	"image/png"
@@ -25,18 +25,6 @@ type BoundingBox struct {
 	BottomRight Point
 }
 
-func LoadImage(imageFilename string) (image.Image, string, error) {
-	imageReader, err := os.Open(imageFilename)
-	if err != nil {
-		return nil, "", err
-	}
-	image, imageType, err := image.Decode(imageReader)
-	if err != nil {
-		return nil, "", err
-	}
-	return image, imageType, nil
-}
-
 func drawBoundingBox(dc *gg.Context, box *BoundingBox) {
 	dc.SetColor(color.RGBA{R: 255, A: 255})
 	dc.SetLineWidth(3.0)
@@ -57,7 +45,7 @@ func drawBoundingBox(dc *gg.Context, box *BoundingBox) {
 }
 
 func RenderBoundingBoxes(inputImage string, outputImage string, boundingBoxes []BoundingBox) error {
-	image, _, err := LoadImage(inputImage)
+	image, _, err := util.LoadImage(inputImage)
 	if err != nil {
 		return fmt.Errorf("error loading image: %w", err)
 	}

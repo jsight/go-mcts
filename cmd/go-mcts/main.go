@@ -1,8 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"go-mcts/ai"
+	"go-mcts/boundingboxes"
+	"go-mcts/boundingboxes/gemini"
 	"go-mcts/mcts"
+	"go-mcts/util"
+	"os"
 )
 
 func processImageTest() {
@@ -54,12 +59,49 @@ Perform the following label translations as well:
 	'Autopilot Computer: Full self-driving computer' -> 'Autopilot Computer: Full self-driving computer 2.5 or less'
 `
 	seedAnswer := "The moon is made of cheese"
-	inputImage := "examples/tesla_fsd.jpg"
-	gemini := ai.NewGeminiAIBackend()
-	mcts.RunMCTS(gemini, question, inputImage, seedAnswer)
+	inputImageFilename := "examples/tesla_fsd.jpg"
+	model := "gemini-2.0-flash-lite"
+	geminiAI := ai.NewGeminiAIBackend(model)
+
+	renderResponseFunc := func(responseText string, inputFilename string) (outputFilename string, err error) {
+		aiJson, err := gemini.GetJsonFromGeminiResponse(responseText)
+		if err != nil {
+			return "", fmt.Errorf("failed to parse json from response: %s", responseText)
+		}
+		inputImage, _, err := util.LoadImage(inputFilename)
+		if err != nil {
+			return "", fmt.Errorf("failed to load image from filename %s, due to %w", inputFilename, err)
+		}
+		outputBoundingBoxes, err := gemini.GetBoundingBoxesFromGeminiJSON(aiJson, inputImage.Bounds().Dy(), inputImage.Bounds().Dx())
+		if err != nil {
+			fmt.Printf("failed to parse bounding boxes from response: %s\n", responseText)
+			return inputFilename, nil
+		}
+		f, err := os.CreateTemp("", "*.jpeg")
+		if err != nil {
+			return "", err
+		}
+		outputFilename = f.Name()
+		f.Close()
+		fmt.Println("Rendered filename: " + outputFilename)
+		boundingboxes.RenderBoundingBoxes(inputFilename, outputFilename, outputBoundingBoxes)
+		return outputFilename, nil
+	}
+
+	result := mcts.RunMCTS(geminiAI, question, inputImageFilename, seedAnswer, renderResponseFunc)
+	fmt.Println()
+	fmt.Println()
+	fmt.Println(result.FinalAnswer)
+	fmt.Printf("Final filename: %s\n", result.FinalRenderedFilename)
 }
 
 func main() {
-	gemini := ai.NewGeminiAIBackend()
-	mcts.Experiment2(gemini)
+	geminiBackend := ai.NewGeminiAIBackend("")
+	result := mcts.RunMCTS(geminiBackend, "How many Rs are in strawberry?", "", "I think there are B Zs", nil)
+	fmt.Println("-------------------")
+	fmt.Println()
+	fmt.Println()
+	fmt.Println(result.FinalAnswer)
+	// mcts.Experiment2(gemini)
+	// processImageTest()
 }

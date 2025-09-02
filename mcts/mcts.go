@@ -2,11 +2,10 @@ package mcts
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go-mcts/ai"
-	"go-mcts/boundingboxes"
+	"go-mcts/util"
 	"image"
 	"image/jpeg"
 	"math"
@@ -78,6 +77,8 @@ func (n *Node) addChild(child *Node) {
 	n.children = append(n.children, child)
 }
 
+type RenderResponse func(responseText string, inputFilename string) (outputFilename string, err error)
+
 type MCTS struct {
 	aiClient           ai.AIBackend
 	question           string
@@ -85,9 +86,10 @@ type MCTS struct {
 	seedAnswers        []string
 	iterations         int
 	root               *Node
+	renderResponse     RenderResponse
 }
 
-func (mcts *MCTS) search() string {
+func (mcts *MCTS) search() MCTSResult {
 	for i := range mcts.iterations {
 		fmt.Printf("Iteration %d/%d\n", (i + 1), mcts.iterations)
 		node := mcts.selectNode(mcts.root)
@@ -101,14 +103,27 @@ func (mcts *MCTS) search() string {
 		mcts.backpropagate(node, reward)
 	}
 	fmt.Printf("Visits to most visited child: %d\n", mcts.root.mostVisitedChild().visits)
-	return mcts.root.mostVisitedChild().answer
+	mostVisitedChild := mcts.root.mostVisitedChild()
+	return MCTSResult{
+		FinalAnswer:           mostVisitedChild.answer,
+		FinalRenderedFilename: mostVisitedChild.answerImageFilename,
+	}
 }
 
 func (mcts *MCTS) simulate(node *Node) float64 {
 	var ratingString string
 	var err error
-	if node.inputImageFilename != "" {
-		ratingString, err = mcts.aiClient.GetCompletionWithImage(getRateAnswerPrompt(mcts.question, node.answer), nil, "")
+	if node.answerImageFilename != "" {
+		image, imageType, err := util.LoadImage(node.answerImageFilename)
+		if err != nil {
+			panic(err)
+		}
+		imageBytes, imageMimeType, err := util.ImageToBytesAndMimeType(image, imageType)
+		if err != nil {
+			panic(err)
+		}
+
+		ratingString, err = mcts.aiClient.GetCompletionWithImage(getRateAnswerPrompt(mcts.question, node.answer), imageBytes, imageMimeType)
 	} else {
 		ratingString, err = mcts.aiClient.GetCompletion(getRateAnswerPrompt(mcts.question, node.answer))
 	}
@@ -138,64 +153,15 @@ func (mcts *MCTS) selectNode(node *Node) *Node {
 	return node
 }
 
-func getJsonFromGeminiResponse(geminiResponse string) (string, error) {
-	resultRegex, err := regexp.Compile("(?s)```.*?\n(.*)```")
-	if err != nil {
-		return "", err
-	}
-	matches := resultRegex.FindStringSubmatch(geminiResponse)
-	if len(matches) == 0 {
-		return "", fmt.Errorf("failed to detect json data in gemini response: %s", geminiResponse)
-	}
-	jsonText := matches[1]
-	return jsonText, nil
-}
-
-type boundingBox struct {
-	Coords []int  `json:"box_2d"`
-	Label  string `json:"label"`
-}
-
-func getBoundingBoxesFromGeminiJSON(jsonText string, imageHeight int, imageWidth int) ([]boundingboxes.BoundingBox, error) {
-	var boxes []boundingBox
-	if err := json.Unmarshal([]byte(jsonText), &boxes); err != nil {
-		return nil, fmt.Errorf("failed to parse %s due to %v", jsonText, err)
-	}
-	outputBoxes := make([]boundingboxes.BoundingBox, len(boxes))
-	for idx, box := range boxes {
-		if len(box.Coords) != 4 {
-			return nil, fmt.Errorf("failed to parse %s due to invalid number of box.Coords: %d", jsonText, len(box.Coords))
-		}
-		boxCoords := box.Coords
-		yMin := int((float32(boxCoords[0]) / 1000) * float32(imageHeight))
-		xMin := int((float32(boxCoords[1]) / 1000) * float32(imageWidth))
-		yMax := int((float32(boxCoords[2]) / 1000) * float32(imageHeight))
-		xMax := int((float32(boxCoords[3]) / 1000) * float32(imageWidth))
-
-		modelAnn := boundingboxes.BoundingBox{
-			Label: box.Label,
-			TopLeft: boundingboxes.Point{
-				X: xMin,
-				Y: yMin,
-			},
-			BottomRight: boundingboxes.Point{
-				X: xMax,
-				Y: yMax,
-			},
-		}
-		outputBoxes[idx] = modelAnn
-	}
-	return outputBoxes, nil
-}
-
 func (mcts *MCTS) expand(node *Node) *Node {
 	for range maxChildren - len(node.children) {
 		var err error
 		childNode := &Node{
-			question: mcts.question,
-			answer:   node.answer,
-			parent:   node,
-			children: make([]*Node, 0),
+			question:           mcts.question,
+			answer:             node.answer,
+			inputImageFilename: node.inputImageFilename,
+			parent:             node,
+			children:           make([]*Node, 0),
 		}
 		node.addChild(childNode)
 
@@ -204,7 +170,11 @@ func (mcts *MCTS) expand(node *Node) *Node {
 		var imageMimeType string
 		if mcts.inputImageFilename != "" {
 			var imageType string
-			inputImage, imageType, err = boundingboxes.LoadImage(mcts.inputImageFilename)
+			inputImage, imageType, err = util.LoadImage(mcts.inputImageFilename)
+			if err != nil {
+				panic(err)
+			}
+			imageBytes, imageMimeType, err = util.ImageToBytesAndMimeType(inputImage, imageType)
 			if err != nil {
 				panic(err)
 			}
@@ -249,18 +219,11 @@ func (mcts *MCTS) expand(node *Node) *Node {
 		fmt.Printf("--Improved Answer--\n%s\n", improvedAnswer)
 
 		if imageBytes != nil {
-			aiJson, err := getJsonFromGeminiResponse(improvedAnswer)
+			outputFilename, err := mcts.renderResponse(improvedAnswer, node.inputImageFilename)
 			if err != nil {
-				fmt.Printf("WARNING: failed to parse json from response: %s\n", improvedAnswer)
+				panic(err)
 			}
-			outputBoundingBoxes, err := getBoundingBoxesFromGeminiJSON(aiJson, inputImage.Bounds().Dy(), inputImage.Bounds().Dx())
-			if err != nil {
-				fmt.Printf("WARNING: failed to parse bounding boxes from response: %s\n", improvedAnswer)
-			} else {
-				outputFilename := "examples/mcts.jpg"
-				boundingboxes.RenderBoundingBoxes(mcts.inputImageFilename, outputFilename, outputBoundingBoxes)
-				childNode.answerImageFilename = outputFilename
-			}
+			childNode.answerImageFilename = outputFilename
 		}
 
 		childNode.answer = improvedAnswer
@@ -326,13 +289,19 @@ func extractRatingFromAnswer(answer string) (int, error) {
 	return rating, nil
 }
 
-func RunMCTS(ai ai.AIBackend, question string, inputImageFilename string, seedAnswer string) string {
+type MCTSResult struct {
+	FinalAnswer           string
+	FinalRenderedFilename string
+}
+
+func RunMCTS(ai ai.AIBackend, question string, inputImageFilename string, seedAnswer string, renderResponseFunc RenderResponse) MCTSResult {
 	mcts := &MCTS{
 		aiClient:           ai,
 		question:           question,
 		inputImageFilename: inputImageFilename,
 		seedAnswers:        []string{seedAnswer},
 		iterations:         2,
+		renderResponse:     renderResponseFunc,
 		root: &Node{
 			question:           question,
 			inputImageFilename: inputImageFilename,
