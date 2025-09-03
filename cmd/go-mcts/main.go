@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"flag"
 	"fmt"
 	"go-mcts/ai"
 	"go-mcts/boundingboxes"
@@ -8,6 +10,8 @@ import (
 	"go-mcts/mcts"
 	"go-mcts/util"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
 func processImageTest() {
@@ -96,12 +100,44 @@ Perform the following label translations as well:
 }
 
 func main() {
+	var outputDir string
+	var inputQuestion string
+	var inputImageFilename string
+
+	flag.StringVar(&outputDir, "outputDir", "", "Report directory")
+	flag.StringVar(&inputQuestion, "inputQuestion", "", "Input Question")
+	flag.StringVar(&inputImageFilename, "inputImageFilename", "", "Input Image Filename (optional)")
+	flag.Parse()
+
+	if strings.TrimSpace(inputQuestion) == "" {
+		panic("inputQuestion is required")
+	}
+
+	outputDir = strings.TrimSpace(outputDir)
+	if outputDir == "" {
+		panic("outputDir is required")
+	}
+
 	geminiBackend := ai.NewGeminiAIBackend("")
-	result := mcts.RunMCTS(geminiBackend, "How many Rs are in strawberry?", "", "I think there are B Zs", nil)
+	result := mcts.RunMCTS(geminiBackend, inputQuestion, inputImageFilename, "I think there are B Zs", nil)
 	fmt.Println("-------------------")
 	fmt.Println()
 	fmt.Println()
 	fmt.Println(result.FinalAnswer)
+
+	outputJSONFilename := filepath.Join(outputDir, "report.json")
+	outputJSON, err := os.Create(outputJSONFilename)
+	if err != nil {
+		panic(err)
+	}
+	defer outputJSON.Close()
+	encoder := json.NewEncoder(outputJSON)
+	err = encoder.Encode(result)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("Report generated at %s\n", outputJSONFilename)
+
 	// mcts.Experiment2(gemini)
 	// processImageTest()
 }
